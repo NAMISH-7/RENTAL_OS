@@ -4,6 +4,9 @@ import {
   LandlordDashboardClient,
   type LandlordUnit,
 } from '@/components/LandlordDashboardClient'
+import type { DocumentRow } from '@/components/DocumentsVaultPanel'
+import type { NoticeRow } from '@/components/LandlordNoticesPanel'
+import type { MessageRecord } from '@/app/actions/messages'
 
 export default async function LandlordPage() {
   const supabase = await createClient()
@@ -26,12 +29,56 @@ export default async function LandlordPage() {
     .eq('landlord_id', user.id)
     .order('created_at', { ascending: false })
 
-  const today = new Date().toISOString().split('T')[0]
   const unitList = (units || []) as LandlordUnit[]
+  const unitIds = unitList.map((u) => u.id)
+
+  const [
+    { data: docsData },
+    { data: noticesData },
+    { data: messagesData },
+    { data: readsData },
+  ] = await Promise.all([
+    unitIds.length > 0
+      ? supabase
+          .from('documents')
+          .select('id, unit_id, title, category, file_path, file_type, uploaded_by, created_at')
+          .in('unit_id', unitIds)
+          .order('created_at', { ascending: false })
+      : Promise.resolve({ data: [] }),
+    supabase
+      .from('notices')
+      .select(
+        'id, landlord_id, unit_id, title, body, category, is_important, created_at, notice_acknowledgements(id, notice_id, tenant_id, read_at, acknowledged_at)'
+      )
+      .eq('landlord_id', user.id)
+      .order('created_at', { ascending: false }),
+    unitIds.length > 0
+      ? supabase
+          .from('messages')
+          .select('id, unit_id, sender_id, receiver_id, content, read_at, created_at')
+          .in('unit_id', unitIds)
+          .order('created_at', { ascending: true })
+      : Promise.resolve({ data: [] }),
+    supabase
+      .from('notification_reads')
+      .select('notification_key')
+      .eq('user_id', user.id),
+  ])
+
+  const readNotificationKeys = (readsData || []).map(
+    (r: { notification_key: string }) => r.notification_key
+  )
+
+  const today = new Date().toISOString().split('T')[0]
 
   return (
     <LandlordDashboardClient
+      currentUserId={user.id}
       units={unitList}
+      documents={(docsData || []) as DocumentRow[]}
+      notices={(noticesData || []) as NoticeRow[]}
+      messages={(messagesData || []) as MessageRecord[]}
+      readNotificationKeys={readNotificationKeys}
       today={today}
       userName={profile?.name || ''}
     />

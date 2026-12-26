@@ -5,22 +5,38 @@ import Link from 'next/link'
 import { motion } from 'framer-motion'
 import {
   AlertCircle,
+  Bell,
   CheckCircle2,
   Clock,
   ExternalLink,
+  FolderLock,
   ImagePlus,
+  LogOut,
+  MessageSquare,
   ShieldCheck,
   Sparkles,
   Wallet,
   Wrench,
   X,
 } from 'lucide-react'
+import { signOut } from '@/app/actions/auth'
 import { markPaymentPaid } from '@/app/actions/payments'
 import { createTicket } from '@/app/actions/maintenance'
+import type { MessageRecord } from '@/app/actions/messages'
+import { BrandLogo } from '@/components/BrandLogo'
+import { ThemeToggle } from '@/components/ThemeToggle'
+import { NotificationBell } from '@/components/NotificationBell'
 import { SubmitButton } from '@/components/SubmitButton'
 import { CopyLinkButton } from '@/components/CopyLinkButton'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { FadeIn, StaggerContainer, StaggerItem } from '@/components/MotionPrimitives'
+import { TenantCodeCard } from '@/components/TenantCodeCard'
+import { DocumentsVaultPanel, type DocumentRow } from '@/components/DocumentsVaultPanel'
+import { TenantNoticesPanel } from '@/components/TenantNoticesPanel'
+import type { NoticeRow } from '@/components/LandlordNoticesPanel'
+import { ChatThread } from '@/components/ChatThread'
+import { buildTenantNotifications } from '@/lib/notifications'
+import { getRentDueInfo } from '@/lib/rent'
 
 export type TenantPayment = {
   id: string
@@ -50,6 +66,8 @@ export type TenantUnit = {
   maintenance_tickets: TenantTicket[] | null
 }
 
+type TenantTab = 'payments' | 'maintenance' | 'documents' | 'notices' | 'messages'
+
 const QUICK_ISSUES = [
   'Water leaking under the kitchen sink',
   'AC is running but not cooling the room',
@@ -60,17 +78,29 @@ const QUICK_ISSUES = [
 export function TenantDashboardClient({
   unit,
   userId,
+  userName,
+  tenantCode,
+  documents,
+  notices,
+  messages,
+  readNotificationKeys,
   score,
   tier,
   today,
 }: {
   unit: TenantUnit
   userId: string
+  userName: string
+  tenantCode: string | null
+  documents: DocumentRow[]
+  notices: NoticeRow[]
+  messages: MessageRecord[]
+  readNotificationKeys: string[]
   score: number
   tier: string
   today: string
 }) {
-  const [activeTab, setActiveTab] = useState<'payments' | 'maintenance'>('payments')
+  const [activeTab, setActiveTab] = useState<TenantTab>('payments')
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'due' | 'paid'>('all')
   const [description, setDescription] = useState('')
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
@@ -79,8 +109,17 @@ export function TenantDashboardClient({
   const payments = [...(unit.payments || [])].sort((a, b) =>
     b.due_date.localeCompare(a.due_date)
   )
-  const nextDuePayment = payments.find((p) => !p.paid_at) || null
-  const unpaidCount = payments.filter((p) => !p.paid_at).length
+  // Pick the earliest unpaid payment to highlight accurately
+  const unpaidPayments = payments
+    .filter((p) => !p.paid_at)
+    .sort((a, b) => a.due_date.localeCompare(b.due_date))
+  const nextDuePayment = unpaidPayments[0] || null
+  const nextDueInfo = nextDuePayment ? getRentDueInfo(nextDuePayment.due_date, today) : null
+  const showRentUrgentBanner = Boolean(
+    nextDuePayment && nextDueInfo && (nextDueInfo.isOverdue || nextDueInfo.isDueSoon)
+  )
+
+  const unpaidCount = unpaidPayments.length
   const filteredPayments = payments.filter((p) => {
     if (paymentFilter === 'due') return !p.paid_at
     if (paymentFilter === 'paid') return Boolean(p.paid_at)
@@ -89,6 +128,27 @@ export function TenantDashboardClient({
 
   const tickets = unit.maintenance_tickets || []
   const openTicketsCount = tickets.filter((t) => t.status !== 'resolved').length
+
+  const unreadNoticesCount = notices.filter(
+    (n) =>
+      !(n.notice_acknowledgements || []).some(
+        (a) => a.tenant_id === userId && a.acknowledged_at
+      )
+  ).length
+
+  const unreadMessagesCount = messages.filter(
+    (m) => m.receiver_id === userId && !m.read_at
+  ).length
+
+  const notifications = buildTenantNotifications({
+    currentUserId: userId,
+    unit,
+    documents,
+    notices,
+    messages,
+    readKeys: readNotificationKeys,
+    today,
+  })
 
   const nextTierTarget = score >= 50 ? 50 : score >= 20 ? 50 : 20
   const nextTierLabel =
@@ -100,7 +160,119 @@ export function TenantDashboardClient({
   const progressPct = Math.min(100, Math.round((score / nextTierTarget) * 100))
 
   return (
-    <div className="space-y-6">
+    <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100">
+      <header className="sticky top-0 z-20 border-b border-zinc-200/80 dark:border-white/10 bg-[#FAFAFA]/85 dark:bg-[#09090B]/85 backdrop-blur-xl">
+        <div className="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+          <BrandLogo badge="Resident Portal" />
+
+          <div className="flex items-center gap-2.5">
+            {userName && (
+              <span className="hidden sm:inline text-xs text-zinc-500 dark:text-zinc-400">
+                Hi, <strong className="text-zinc-900 dark:text-white">{userName}</strong>
+              </span>
+            )}
+            <NotificationBell
+              userId={userId}
+              items={notifications}
+              onNavigate={(target) => {
+                if (target.kind !== 'tenant') return
+                setActiveTab(target.tab)
+              }}
+            />
+            <ThemeToggle />
+            <form action={signOut}>
+              <button className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200/90 dark:border-white/10 bg-white dark:bg-[#111113] px-3 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-white/10 cursor-pointer transition">
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Log out</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-5xl mx-auto px-6 py-8 space-y-6">
+      {/* Priority Alert Banner: Rent Due in < 7 Days or Overdue */}
+      {showRentUrgentBanner && nextDuePayment && nextDueInfo && (
+        <motion.div
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          className={`rounded-2xl border p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3 shadow-xs ${
+            nextDueInfo.isOverdue
+              ? 'border-red-500/35 bg-red-500/10 text-red-900 dark:text-red-200'
+              : 'border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <span className="relative flex h-3 w-3 shrink-0">
+              <span
+                className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                  nextDueInfo.isOverdue ? 'bg-red-500' : 'bg-amber-500'
+                }`}
+              />
+              <span
+                className={`relative inline-flex rounded-full h-3 w-3 ${
+                  nextDueInfo.isOverdue ? 'bg-red-600' : 'bg-amber-500'
+                }`}
+              />
+            </span>
+            <div className="text-xs sm:text-sm">
+              <strong className="font-bold">
+                {nextDueInfo.isOverdue
+                  ? `Rent overdue (${nextDueInfo.label})`
+                  : nextDueInfo.daysRemaining === 0
+                  ? 'Rent due today'
+                  : `Rent due in ${nextDueInfo.daysRemaining} day${
+                      nextDueInfo.daysRemaining === 1 ? '' : 's'
+                    }`}
+              </strong>{' '}
+              — ₹{Number(nextDuePayment.amount).toLocaleString()} on {nextDuePayment.due_date}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('payments')
+              setPaymentFilter('due')
+            }}
+            className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition ${
+              nextDueInfo.isOverdue
+                ? 'bg-red-600 text-white hover:bg-red-700'
+                : 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200'
+            }`}
+          >
+            Review &amp; Pay
+          </button>
+        </motion.div>
+      )}
+
+      {/* Unread Landlord Notices Banner */}
+      {unreadNoticesCount > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.06] dark:bg-indigo-500/10 p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm text-indigo-950 dark:text-indigo-200">
+            <Bell className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span>
+              You have{' '}
+              <strong>
+                {unreadNoticesCount} unread landlord notice{unreadNoticesCount === 1 ? '' : 's'}
+              </strong>{' '}
+              awaiting acknowledgement.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('notices')}
+            className="rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition"
+          >
+            View Notices
+          </button>
+        </motion.div>
+      )}
+
       {/* Top Row: Residence & Rent Summary + Digital Passport */}
       <StaggerContainer className="grid grid-cols-1 md:grid-cols-5 gap-4">
         <StaggerItem className="md:col-span-3">
@@ -124,10 +296,26 @@ export function TenantDashboardClient({
                 )}
               </div>
 
-              {nextDuePayment ? (
-                <div className="rounded-xl border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-right">
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                    {nextDuePayment.due_date < today ? 'Rent Overdue' : 'Next Rent Due'}
+              {nextDuePayment && nextDueInfo ? (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-right ${
+                    nextDueInfo.isOverdue
+                      ? 'border-red-500/35 bg-red-500/10 ring-2 ring-red-500/15'
+                      : nextDueInfo.isDueSoon
+                      ? 'border-amber-500/35 bg-amber-500/10 ring-2 ring-amber-500/15'
+                      : 'border-zinc-200 dark:border-white/10 bg-zinc-50 dark:bg-[#18181B]'
+                  }`}
+                >
+                  <p
+                    className={`text-[10px] font-semibold uppercase tracking-wider ${
+                      nextDueInfo.isOverdue
+                        ? 'text-red-700 dark:text-red-400'
+                        : nextDueInfo.isDueSoon
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-zinc-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    {nextDueInfo.label}
                   </p>
                   <p className="text-sm font-bold text-zinc-950 dark:text-white">
                     ₹{Number(nextDuePayment.amount).toLocaleString()}
@@ -224,50 +412,64 @@ export function TenantDashboardClient({
         </StaggerItem>
       </StaggerContainer>
 
+      {/* Unique Private Tenant Code Card */}
+      <TenantCodeCard tenantCode={tenantCode} />
+
       {/* Animated Tab Switcher */}
-      <div className="inline-flex rounded-2xl border border-zinc-200/90 dark:border-white/10 bg-white dark:bg-[#111113] p-1.5 shadow-xs gap-1">
-        {(
-          [
-            { key: 'payments', label: 'Rent Payments', icon: Wallet, count: unpaidCount },
-            { key: 'maintenance', label: 'Maintenance', icon: Wrench, count: openTicketsCount },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon
-          const active = activeTab === tab.key
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setActiveTab(tab.key)}
-              className={`relative inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer transition-colors ${
-                active
-                  ? 'text-white dark:text-zinc-950'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
-              }`}
-            >
-              {active && (
-                <motion.span
-                  layoutId="tenantMainTab"
-                  transition={{ type: 'spring', bounce: 0.2, duration: 0.4 }}
-                  className="absolute inset-0 rounded-xl bg-zinc-900 dark:bg-white shadow-xs"
-                />
-              )}
-              <Icon className="h-3.5 w-3.5 relative z-10" />
-              <span className="relative z-10">{tab.label}</span>
-              {tab.count > 0 && (
-                <span
-                  className={`relative z-10 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
-                    active
-                      ? 'bg-white/20 dark:bg-zinc-900/15'
-                      : 'bg-zinc-200/80 dark:bg-white/10 text-zinc-700 dark:text-zinc-300'
-                  }`}
-                >
-                  {tab.count}
-                </span>
-              )}
-            </button>
-          )
-        })}
+      <div className="flex overflow-x-auto pb-1">
+        <div className="inline-flex rounded-2xl border border-zinc-200/90 dark:border-white/10 bg-white dark:bg-[#111113] p-1.5 shadow-xs gap-1">
+          {(
+            [
+              { key: 'payments', label: 'Rent Payments', icon: Wallet, count: unpaidCount },
+              { key: 'maintenance', label: 'Maintenance', icon: Wrench, count: openTicketsCount },
+              { key: 'documents', label: 'Documents', icon: FolderLock, count: documents.length },
+              { key: 'notices', label: 'Notices', icon: Bell, count: unreadNoticesCount },
+              { key: 'messages', label: 'Messages', icon: MessageSquare, count: unreadMessagesCount },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon
+            const active = activeTab === tab.key
+            const highlightBadge =
+              (tab.key === 'notices' && unreadNoticesCount > 0) ||
+              (tab.key === 'messages' && unreadMessagesCount > 0)
+
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                className={`relative inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  active
+                    ? 'text-white dark:text-zinc-950'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="tenantMainTab"
+                    transition={{ type: 'spring', bounce: 0.2, duration: 0.4 }}
+                    className="absolute inset-0 rounded-xl bg-zinc-900 dark:bg-white shadow-xs"
+                  />
+                )}
+                <Icon className="h-3.5 w-3.5 relative z-10" />
+                <span className="relative z-10">{tab.label}</span>
+                {tab.count > 0 && (
+                  <span
+                    className={`relative z-10 rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                      highlightBadge && !active
+                        ? 'bg-indigo-600 text-white'
+                        : active
+                        ? 'bg-white/20 dark:bg-zinc-900/15'
+                        : 'bg-zinc-200/80 dark:bg-white/10 text-zinc-700 dark:text-zinc-300'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
       </div>
 
       {/* RENT PAYMENTS TAB */}
@@ -306,24 +508,44 @@ export function TenantDashboardClient({
             ) : (
               <div className="divide-y divide-zinc-100 dark:divide-white/5 rounded-xl border border-zinc-200/80 dark:border-white/10 overflow-hidden">
                 {filteredPayments.map((p) => {
-                  const late = !p.paid_at && p.due_date < today
+                  const info = getRentDueInfo(p.due_date, today)
+                  const emphasize = !p.paid_at && (info.isOverdue || info.isDueSoon)
                   return (
                     <div
                       key={p.id}
-                      className="bg-zinc-50/40 dark:bg-[#18181B]/40 px-4 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-zinc-50 dark:hover:bg-white/[0.03] transition"
+                      className={`px-4 py-4 flex flex-wrap items-center justify-between gap-4 transition ${
+                        !p.paid_at && info.isOverdue
+                          ? 'bg-red-500/[0.06] dark:bg-red-500/10'
+                          : !p.paid_at && info.isDueSoon
+                          ? 'bg-amber-500/[0.06] dark:bg-amber-500/10'
+                          : 'bg-zinc-50/40 dark:bg-[#18181B]/40 hover:bg-zinc-50 dark:hover:bg-white/[0.03]'
+                      }`}
                     >
                       <div className="flex items-center gap-3">
                         {p.paid_at ? (
                           <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0" />
-                        ) : late ? (
+                        ) : info.isOverdue ? (
                           <AlertCircle className="h-5 w-5 text-red-500 shrink-0" />
                         ) : (
                           <Clock className="h-5 w-5 text-amber-500 shrink-0" />
                         )}
                         <div>
-                          <p className="text-sm font-bold text-zinc-950 dark:text-white">
-                            ₹{Number(p.amount).toLocaleString()}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-bold text-zinc-950 dark:text-white">
+                              ₹{Number(p.amount).toLocaleString()}
+                            </p>
+                            {emphasize && (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                                  info.isOverdue
+                                    ? 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20'
+                                    : 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/25'
+                                }`}
+                              >
+                                {info.label}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-zinc-500 dark:text-zinc-400">
                             Due {p.due_date}
                           </p>
@@ -338,11 +560,11 @@ export function TenantDashboardClient({
                         <form action={markPaymentPaid}>
                           <input type="hidden" name="paymentId" value={p.id} />
                           <SubmitButton
-                            variant={late ? 'danger' : 'primary'}
+                            variant={info.isOverdue ? 'danger' : 'primary'}
                             size="sm"
                             pendingText="Recording..."
                           >
-                            {late ? 'Pay Now (Overdue)' : 'Mark as Paid'}
+                            {info.isOverdue ? 'Pay Now (Overdue)' : 'Mark as Paid'}
                           </SubmitButton>
                         </form>
                       )}
@@ -374,7 +596,6 @@ export function TenantDashboardClient({
               </span>
             </div>
 
-            {/* Quick-fill chips */}
             <div className="space-y-1.5">
               <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
                 Quick examples (click to fill):
@@ -455,7 +676,6 @@ export function TenantDashboardClient({
               </div>
             </form>
 
-            {/* Ticket Timeline */}
             {tickets.length === 0 ? (
               <div className="rounded-xl border border-dashed border-zinc-200 dark:border-white/10 p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
                 No maintenance requests submitted yet.
@@ -527,11 +747,54 @@ export function TenantDashboardClient({
         </FadeIn>
       )}
 
+      {/* DOCUMENTS VAULT TAB */}
+      {activeTab === 'documents' && (
+        <FadeIn>
+          <section className="rounded-2xl border border-zinc-200/90 dark:border-white/10 bg-white dark:bg-[#111113] p-6 shadow-xs space-y-4">
+            <div>
+              <h2 className="text-base font-bold text-zinc-950 dark:text-white">
+                Lease &amp; Documents Vault
+              </h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                Access your lease agreement and shared documents securely via private signed URLs.
+              </p>
+            </div>
+            <DocumentsVaultPanel
+              unitId={unit.id}
+              documents={documents}
+              currentUserId={userId}
+              isLandlord={false}
+            />
+          </section>
+        </FadeIn>
+      )}
+
+      {/* NOTICES TAB */}
+      {activeTab === 'notices' && (
+        <FadeIn>
+          <TenantNoticesPanel notices={notices} currentUserId={userId} />
+        </FadeIn>
+      )}
+
+      {/* DIRECT MESSAGES TAB */}
+      {activeTab === 'messages' && (
+        <FadeIn>
+          <ChatThread
+            unitId={unit.id}
+            currentUserId={userId}
+            peerName={unit.landlord?.name || 'Landlord'}
+            peerSubtext={`${unit.label} · ${unit.landlord?.email || ''}`}
+            initialMessages={messages}
+          />
+        </FadeIn>
+      )}
+
       <ImageLightbox
         src={lightbox?.src || null}
         alt={lightbox?.alt}
         onClose={() => setLightbox(null)}
       />
+      </main>
     </div>
   )
 }

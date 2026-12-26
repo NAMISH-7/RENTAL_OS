@@ -4,17 +4,21 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
+  Bell,
   Building2,
   Camera,
   CheckCircle2,
   ChevronRight,
+  Clock,
   ExternalLink,
   FileSearch,
+  FolderLock,
   Home,
   ImagePlus,
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -31,12 +35,19 @@ import { generateNextRent } from '@/app/actions/payments'
 import { resolveTicket } from '@/app/actions/maintenance'
 import { saveInspection } from '@/app/actions/inspections'
 import { analyzeLease } from '@/app/actions/leases'
+import type { MessageRecord } from '@/app/actions/messages'
 import { BrandLogo } from '@/components/BrandLogo'
 import { ThemeToggle } from '@/components/ThemeToggle'
-import { CopyLinkButton } from '@/components/CopyLinkButton'
 import { SubmitButton } from '@/components/SubmitButton'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { StaggerContainer, StaggerItem } from '@/components/MotionPrimitives'
+import { LinkTenantCodeForm } from '@/components/LinkTenantCodeForm'
+import { DocumentsVaultPanel, type DocumentRow } from '@/components/DocumentsVaultPanel'
+import { LandlordNoticesPanel, type NoticeRow } from '@/components/LandlordNoticesPanel'
+import { ChatThread } from '@/components/ChatThread'
+import { NotificationBell } from '@/components/NotificationBell'
+import { buildLandlordNotifications } from '@/lib/notifications'
+import { getRentDueInfo } from '@/lib/rent'
 
 export type PaymentRow = {
   id: string
@@ -85,22 +96,28 @@ export type LandlordUnit = {
   leases: LeaseRow[] | null
 }
 
-type NavSection = 'overview' | 'payments' | 'maintenance'
+type NavSection = 'overview' | 'payments' | 'maintenance' | 'notices' | 'messages'
 type UnitFilterMode = 'all' | 'occupied' | 'vacant' | 'attention'
-type UnitTab = 'rent' | 'maintenance' | 'inspections' | 'lease'
+type UnitTab = 'rent' | 'documents' | 'maintenance' | 'inspections' | 'lease'
 
 const SAMPLE_LEASE = `This 11-month residential lease begins on the 1st of next month at a monthly rent of ₹25,000, due by the 5th of each month. A refundable security deposit of ₹50,000 is held by the landlord. Either party must provide 30 days written notice before vacating. Landlord reserves the right to enter the premises at any time without prior notice and automatically deduct ₹15,000 for repainting regardless of wall condition.`
 
 function UnitCard({
   unit,
+  unitDocuments,
+  currentUserId,
   today,
   defaultTab,
   onPreviewImage,
+  onOpenChat,
 }: {
   unit: LandlordUnit
+  unitDocuments: DocumentRow[]
+  currentUserId: string
   today: string
   defaultTab: UnitTab
   onPreviewImage: (src: string, alt: string) => void
+  onOpenChat: (unitId: string) => void
 }) {
   const [tab, setTab] = useState<UnitTab>(defaultTab)
   const [ticketFilter, setTicketFilter] = useState<'all' | 'open' | 'resolved'>('all')
@@ -112,7 +129,8 @@ function UnitCard({
     b.due_date.localeCompare(a.due_date)
   )
   const latestPayment = payments[0]
-  const isLate = latestPayment && !latestPayment.paid_at && latestPayment.due_date < today
+  const unpaidPayment = payments.find((p) => !p.paid_at)
+  const dueInfo = unpaidPayment ? getRentDueInfo(unpaidPayment.due_date, today) : null
 
   const tickets = unit.maintenance_tickets || []
   const openTicketsCount = tickets.filter((t) => t.status !== 'resolved').length
@@ -127,6 +145,12 @@ function UnitCard({
 
   const tabs: { key: UnitTab; label: string; icon: typeof Wallet; badge?: number }[] = [
     { key: 'rent', label: 'Rent Ledger', icon: Wallet, badge: payments.length || undefined },
+    {
+      key: 'documents',
+      label: 'Documents',
+      icon: FolderLock,
+      badge: unitDocuments.length || undefined,
+    },
     {
       key: 'maintenance',
       label: 'Maintenance',
@@ -146,7 +170,7 @@ function UnitCard({
     <div className="rounded-2xl border border-zinc-200/90 dark:border-white/10 bg-white dark:bg-[#111113] shadow-xs hover:border-zinc-300 dark:hover:border-white/20 transition-colors overflow-hidden">
       {/* Unit Header */}
       <div className="p-5 sm:p-6 flex flex-wrap justify-between items-start gap-4">
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 flex-1 min-w-[260px]">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-bold text-lg tracking-tight text-zinc-950 dark:text-white">
               {unit.label}
@@ -160,19 +184,24 @@ function UnitCard({
                 Vacant
               </span>
             )}
-            {latestPayment && (
-              <span
-                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${
-                  latestPayment.paid_at
-                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
-                    : isLate
-                    ? 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20'
-                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20'
-                }`}
-              >
-                {latestPayment.paid_at ? 'Rent Paid' : isLate ? 'Rent Overdue' : 'Rent Pending'}
+            {dueInfo?.isOverdue ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-red-500/10 text-red-700 dark:text-red-400 border border-red-500/20">
+                Overdue
               </span>
-            )}
+            ) : dueInfo?.isDueSoon ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                <Clock className="h-3 w-3" />
+                Due Soon ({dueInfo.daysRemaining === 0 ? 'Today' : `${dueInfo.daysRemaining}d`})
+              </span>
+            ) : latestPayment?.paid_at ? (
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+                Rent Paid
+              </span>
+            ) : latestPayment ? (
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-zinc-100 dark:bg-white/10 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-white/10">
+                Rent Pending
+              </span>
+            ) : null}
           </div>
 
           <p className="text-sm text-zinc-600 dark:text-zinc-400">
@@ -185,7 +214,7 @@ function UnitCard({
           </p>
 
           {unit.tenant ? (
-            <div className="flex flex-wrap items-center gap-2.5 pt-1 text-xs text-zinc-500 dark:text-zinc-400">
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-zinc-500 dark:text-zinc-400">
               <span>
                 Tenant:{' '}
                 <strong className="text-zinc-900 dark:text-zinc-100">{unit.tenant.name}</strong> (
@@ -199,15 +228,17 @@ function UnitCard({
                 <span>View Passport</span>
                 <ExternalLink className="h-3 w-3" />
               </Link>
+              <button
+                type="button"
+                onClick={() => onOpenChat(unit.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-200/90 dark:border-white/10 bg-zinc-50 dark:bg-[#18181B] px-2.5 py-1 font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/10 cursor-pointer transition"
+              >
+                <MessageSquare className="h-3 w-3" />
+                <span>Message</span>
+              </button>
             </div>
           ) : (
-            <div className="pt-1.5">
-              <CopyLinkButton
-                path={`/join/${unit.invite_token}`}
-                label="Copy Tenant Invite Link"
-                copiedLabel="Invite link copied!"
-              />
-            </div>
+            <LinkTenantCodeForm unitId={unit.id} inviteToken={unit.invite_token} />
           )}
         </div>
       </div>
@@ -265,7 +296,7 @@ function UnitCard({
                   No tenant assigned yet
                 </p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Share the invite link above—the first rent bill is created automatically when your tenant joins.
+                  Share the invite link or enter the tenant&apos;s unique code above—the first rent bill is created automatically.
                 </p>
               </div>
             ) : (
@@ -290,7 +321,7 @@ function UnitCard({
                 ) : (
                   <div className="divide-y divide-zinc-100 dark:divide-white/5 rounded-xl border border-zinc-200/80 dark:border-white/10 overflow-hidden">
                     {payments.map((p) => {
-                      const late = !p.paid_at && p.due_date < today
+                      const info = getRentDueInfo(p.due_date, today)
                       return (
                         <div
                           key={p.id}
@@ -300,18 +331,31 @@ function UnitCard({
                             <p className="font-semibold text-zinc-900 dark:text-zinc-100">
                               ₹{Number(p.amount).toLocaleString()}
                             </p>
-                            <p className="text-zinc-500 dark:text-zinc-400">Due {p.due_date}</p>
+                            <p className="text-zinc-500 dark:text-zinc-400">
+                              Due {p.due_date}
+                              {!p.paid_at && (info.isDueSoon || info.isOverdue) && (
+                                <span className="ml-1.5 font-medium">· {info.label}</span>
+                              )}
+                            </p>
                           </div>
                           <span
                             className={`font-semibold px-2.5 py-1 rounded-full border ${
                               p.paid_at
                                 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
-                                : late
+                                : info.isOverdue
                                 ? 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20'
-                                : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20'
+                                : info.isDueSoon
+                                ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                                : 'bg-zinc-100 dark:bg-white/10 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-white/10'
                             }`}
                           >
-                            {p.paid_at ? 'Paid' : late ? 'Overdue' : 'Pending'}
+                            {p.paid_at
+                              ? 'Paid'
+                              : info.isOverdue
+                              ? 'Overdue'
+                              : info.isDueSoon
+                              ? 'Due Soon (<7d)'
+                              : 'Pending'}
                           </span>
                         </div>
                       )
@@ -321,6 +365,15 @@ function UnitCard({
               </>
             )}
           </div>
+        )}
+
+        {tab === 'documents' && (
+          <DocumentsVaultPanel
+            unitId={unit.id}
+            documents={unitDocuments}
+            currentUserId={currentUserId}
+            isLandlord={true}
+          />
         )}
 
         {tab === 'maintenance' && (
@@ -616,15 +669,30 @@ function UnitCard({
 }
 
 export function LandlordDashboardClient({
+  currentUserId,
   units,
+  documents,
+  notices,
+  messages,
+  readNotificationKeys,
   today,
   userName,
 }: {
+  currentUserId: string
   units: LandlordUnit[]
+  documents: DocumentRow[]
+  notices: NoticeRow[]
+  messages: MessageRecord[]
+  readNotificationKeys: string[]
   today: string
   userName: string
 }) {
+  const occupiedUnits = units.filter((u) => u.tenant_id && u.tenant)
+
   const [section, setSection] = useState<NavSection>('overview')
+  const [selectedChatUnitId, setSelectedChatUnitId] = useState<string>(
+    occupiedUnits[0]?.id || ''
+  )
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [unitFilter, setUnitFilter] = useState<UnitFilterMode>('all')
@@ -634,7 +702,7 @@ export function LandlordDashboardClient({
   const [showAddModal, setShowAddModal] = useState(false)
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null)
 
-  const occupiedCount = units.filter((u) => u.tenant).length
+  const occupiedCount = occupiedUnits.length
   const vacantCount = units.length - occupiedCount
   const totalMonthlyRent = units.reduce((sum, u) => sum + Number(u.rent || 0), 0)
 
@@ -657,14 +725,31 @@ export function LandlordDashboardClient({
   )
   const openTicketsCount = allTickets.filter((t) => t.status !== 'resolved').length
   const overduePaymentsCount = allPayments.filter((p) => !p.paid_at && p.due_date < today).length
+  const unreadMessagesCount = messages.filter(
+    (m) => m.receiver_id === currentUserId && !m.read_at
+  ).length
+
+  const notifications = buildLandlordNotifications({
+    currentUserId,
+    units,
+    documents,
+    notices,
+    messages,
+    readKeys: readNotificationKeys,
+    today,
+  })
 
   const filteredUnits = units.filter((u) => {
     if (unitFilter === 'occupied' && !u.tenant) return false
     if (unitFilter === 'vacant' && u.tenant) return false
     if (unitFilter === 'attention') {
       const hasOpen = (u.maintenance_tickets?.filter((t) => t.status !== 'resolved').length || 0) > 0
-      const hasLate = (u.payments || []).some((p) => !p.paid_at && p.due_date < today)
-      if (!hasOpen && !hasLate) return false
+      const hasLateOrSoon = (u.payments || []).some((p) => {
+        if (p.paid_at) return false
+        const info = getRentDueInfo(p.due_date, today)
+        return info.isOverdue || info.isDueSoon
+      })
+      if (!hasOpen && !hasLateOrSoon) return false
     }
     if (search.trim()) {
       const q = search.toLowerCase()
@@ -690,6 +775,9 @@ export function LandlordDashboardClient({
     return true
   })
 
+  const activeChatUnit =
+    occupiedUnits.find((u) => u.id === selectedChatUnitId) || occupiedUnits[0] || null
+
   const navItems: { key: NavSection; label: string; icon: typeof LayoutDashboard; badge?: number }[] = [
     { key: 'overview', label: 'Portfolio & Units', icon: LayoutDashboard, badge: units.length },
     {
@@ -704,6 +792,18 @@ export function LandlordDashboardClient({
       icon: Wrench,
       badge: openTicketsCount || undefined,
     },
+    {
+      key: 'notices',
+      label: 'Notices & Rules',
+      icon: Bell,
+      badge: notices.length || undefined,
+    },
+    {
+      key: 'messages',
+      label: 'Messages',
+      icon: MessageSquare,
+      badge: unreadMessagesCount || undefined,
+    },
   ]
 
   const breadcrumbLabel =
@@ -711,7 +811,11 @@ export function LandlordDashboardClient({
       ? 'Portfolio & Units'
       : section === 'payments'
       ? 'Rent & Payments'
-      : 'Maintenance Triage'
+      : section === 'maintenance'
+      ? 'Maintenance Triage'
+      : section === 'notices'
+      ? 'Notices & Proof of Delivery'
+      : 'Messages'
 
   const renderSidebarNav = (isMobile = false) => (
     <div className="flex flex-col h-full justify-between p-3">
@@ -770,7 +874,9 @@ export function LandlordDashboardClient({
                 {(!sidebarCollapsed || isMobile) && item.badge !== undefined && (
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
-                      active
+                      item.key === 'messages' && unreadMessagesCount > 0 && !active
+                        ? 'bg-indigo-600 text-white'
+                        : active
                         ? 'bg-white/20 dark:bg-zinc-900/15 text-white dark:text-zinc-950'
                         : 'bg-zinc-200/80 dark:bg-white/10 text-zinc-700 dark:text-zinc-300'
                     }`}
@@ -847,7 +953,7 @@ export function LandlordDashboardClient({
 
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Header with Breadcrumbs & Theme Toggle */}
+        {/* Top Header */}
         <header className="sticky top-0 z-20 h-16 border-b border-zinc-200/80 dark:border-white/10 bg-[#FAFAFA]/85 dark:bg-[#09090B]/85 backdrop-blur-xl px-4 sm:px-8 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -868,6 +974,21 @@ export function LandlordDashboardClient({
           </div>
 
           <div className="flex items-center gap-2.5">
+            <NotificationBell
+              userId={currentUserId}
+              items={notifications}
+              onNavigate={(target) => {
+                if (target.kind !== 'landlord') return
+                setSection(target.section)
+                if (target.section === 'messages' && target.unitId) {
+                  setSelectedChatUnitId(target.unitId)
+                }
+                if (target.section === 'overview' && target.unitId) {
+                  setUnitFilter('all')
+                  setSearch('')
+                }
+              }}
+            />
             <ThemeToggle />
             <div className="hidden sm:flex items-center gap-2 rounded-xl border border-zinc-200/90 dark:border-white/10 bg-white dark:bg-[#111113] px-3 py-1.5 text-xs">
               <div className="h-5 w-5 rounded-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 text-[10px] font-bold flex items-center justify-center">
@@ -1048,7 +1169,7 @@ export function LandlordDashboardClient({
                       No units in your portfolio yet
                     </p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm mx-auto">
-                      Add your first rental unit to generate a one-click tenant invite link and start tracking rent.
+                      Add your first rental unit to generate a tenant invite link or link via unique tenant code.
                     </p>
                   </div>
                   <button
@@ -1082,9 +1203,15 @@ export function LandlordDashboardClient({
                     <UnitCard
                       key={`${unit.id}-${unitFilter}`}
                       unit={unit}
+                      unitDocuments={documents.filter((d) => d.unit_id === unit.id)}
+                      currentUserId={currentUserId}
                       today={today}
                       defaultTab={unitFilter === 'attention' ? 'maintenance' : 'rent'}
                       onPreviewImage={(src, alt) => setLightbox({ src, alt })}
+                      onOpenChat={(uId) => {
+                        setSelectedChatUnitId(uId)
+                        setSection('messages')
+                      }}
                     />
                   ))}
                 </div>
@@ -1129,7 +1256,7 @@ export function LandlordDashboardClient({
               ) : (
                 <div className="divide-y divide-zinc-100 dark:divide-white/5 rounded-xl border border-zinc-200/80 dark:border-white/10 overflow-hidden">
                   {filteredGlobalPayments.map((p) => {
-                    const overdue = !p.paid_at && p.due_date < today
+                    const info = getRentDueInfo(p.due_date, today)
                     return (
                       <div
                         key={p.id}
@@ -1141,18 +1268,29 @@ export function LandlordDashboardClient({
                           </p>
                           <p className="text-zinc-500 dark:text-zinc-400">
                             Due {p.due_date} · ₹{Number(p.amount).toLocaleString()}
+                            {!p.paid_at && (info.isDueSoon || info.isOverdue) && (
+                              <span className="ml-1.5 font-medium">· {info.label}</span>
+                            )}
                           </p>
                         </div>
                         <span
                           className={`font-semibold px-2.5 py-1 rounded-full border ${
                             p.paid_at
                               ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
-                              : overdue
+                              : info.isOverdue
                               ? 'bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/20'
-                              : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20'
+                              : info.isDueSoon
+                              ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25'
+                              : 'bg-zinc-100 dark:bg-white/10 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-white/10'
                           }`}
                         >
-                          {p.paid_at ? 'Paid' : overdue ? 'Overdue' : 'Pending'}
+                          {p.paid_at
+                            ? 'Paid'
+                            : info.isOverdue
+                            ? 'Overdue'
+                            : info.isDueSoon
+                            ? 'Due Soon (<7d)'
+                            : 'Pending'}
                         </span>
                       </div>
                     )
@@ -1255,6 +1393,95 @@ export function LandlordDashboardClient({
                       )}
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SECTION 4: NOTICES & PROOF OF DELIVERY */}
+          {section === 'notices' && (
+            <LandlordNoticesPanel notices={notices} units={units} />
+          )}
+
+          {/* SECTION 5: SPLIT-PANE REALTIME MESSAGES INBOX */}
+          {section === 'messages' && (
+            <div className="space-y-4">
+              {occupiedUnits.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-zinc-200 dark:border-white/10 bg-white dark:bg-[#111113] p-12 text-center space-y-2">
+                  <MessageSquare className="h-6 w-6 text-zinc-400 mx-auto" />
+                  <p className="text-sm font-semibold text-zinc-800 dark:text-zinc-200">
+                    No active tenant conversations yet
+                  </p>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    Once a tenant joins a unit via invite link or tenant code, you can message them directly here.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                  {/* Left Conversation List */}
+                  <div className="lg:col-span-4 rounded-2xl border border-zinc-200/90 dark:border-white/10 bg-white dark:bg-[#111113] overflow-hidden shadow-xs">
+                    <div className="px-4 py-3 border-b border-zinc-100 dark:border-white/10 bg-zinc-50/70 dark:bg-[#18181B]/60">
+                      <p className="text-xs font-bold text-zinc-900 dark:text-white">
+                        Tenants ({occupiedUnits.length})
+                      </p>
+                    </div>
+                    <div className="divide-y divide-zinc-100 dark:divide-white/5">
+                      {occupiedUnits.map((u) => {
+                        const unitMsgs = messages.filter((m) => m.unit_id === u.id)
+                        const lastMsg = unitMsgs[unitMsgs.length - 1]
+                        const unread = unitMsgs.filter(
+                          (m) => m.receiver_id === currentUserId && !m.read_at
+                        ).length
+                        const isSelected = activeChatUnit?.id === u.id
+
+                        return (
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => setSelectedChatUnitId(u.id)}
+                            className={`w-full text-left px-4 py-3.5 cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'bg-zinc-100/90 dark:bg-white/10'
+                                : 'hover:bg-zinc-50 dark:hover:bg-white/[0.03]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-bold text-zinc-950 dark:text-white truncate">
+                                {u.tenant?.name}
+                              </p>
+                              {unread > 0 && (
+                                <span className="rounded-full bg-indigo-600 text-white px-1.5 py-0.5 text-[10px] font-bold leading-none">
+                                  {unread}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                              {u.label}
+                            </p>
+                            <p className="text-[11px] text-zinc-400 truncate mt-1">
+                              {lastMsg ? lastMsg.content : 'No messages yet'}
+                            </p>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Right Live Chat Thread */}
+                  <div className="lg:col-span-8">
+                    {activeChatUnit && (
+                      <ChatThread
+                        key={activeChatUnit.id}
+                        unitId={activeChatUnit.id}
+                        currentUserId={currentUserId}
+                        peerName={activeChatUnit.tenant?.name || 'Tenant'}
+                        peerSubtext={`${activeChatUnit.label} · ${activeChatUnit.tenant?.email || ''}`}
+                        initialMessages={messages.filter(
+                          (m) => m.unit_id === activeChatUnit.id
+                        )}
+                      />
+                    )}
+                  </div>
                 </div>
               )}
             </div>
